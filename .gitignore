@@ -1,0 +1,81 @@
+node_modules/
+.next/
+dist/
+coverage/
+.env
+.env.local
+*.log
+backend/private-uploads/
+
+
+# Dependencies
+node_modules/
+
+# Build files
+.next/
+dist/
+build/
+coverage/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Logs
+*.log
+npm-debug.log*
+
+# Private uploads
+backend/private-uploads/
+backend/uploads/
+backend/private-storage/
+
+# Browser cookies and credentials
+browser-cookies*
+**/browser-cookies*
+
+# Local development
+.vercel/
+.DS_Store
+Thumbs.db
+
+
+
+# Environment files
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Browser session credentials
+browser-cookies*
+**/browser-cookies*
+
+# Private ShopQR documents
+backend/private-uploads/
+backend/private-storage/
+backend/uploads/
+
+# Dependencies
+node_modules/
+
+# Build artifacts
+.next/
+dist/
+build/
+coverage/
+
+# Logs
+*.log
+
+# Local deployment
+.vercel/
+
+# Browser session files
+browser-cookies*
+**/browser-cookies*
+
+# TypeScript build cache
+*.tsbuildinfo
