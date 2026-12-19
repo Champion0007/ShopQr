@@ -2,7 +2,7 @@
 
 import { FileText, Printer, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, apiUrl } from "../lib/api";
 
 type DocumentRef = {
   id?: string;
@@ -87,7 +87,7 @@ export function OrdersPanel() {
     const printPath = targetDocument?.id
       ? `/shops/me/orders/${encodeURIComponent(order.orderNumber)}/documents/${encodeURIComponent(targetDocument.id)}/print`
       : `/shops/me/orders/${encodeURIComponent(order.orderNumber)}/document/print`;
-    const fullUrl = `${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5000/api"}${printPath}`;
+    const fullUrl = `${apiUrl}${printPath}`;
     setPrinting(`${order.orderNumber}:${targetDocument?.id ?? "single"}`);
 
     try {

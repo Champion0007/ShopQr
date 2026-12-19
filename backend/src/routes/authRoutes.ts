@@ -12,6 +12,7 @@ import { env } from "../config/env.js";
 import { authCookieMaxAge } from "../services/authService.js";
 import rateLimit from "express-rate-limit";
 import { requireCsrf } from "../middleware/csrf.js";
+import { cookieSecurityOptions } from "../middleware/cookiePolicy.js";
 const router = Router();
 const credentials = z.object({
   name: z.string().trim().min(2).max(100),
@@ -26,8 +27,7 @@ const login = credentials.pick({ email: true, password: true });
 const setSession = (res: Parameters<typeof ok>[0], token: string) =>
   res.cookie("shopqr_token", token, {
     httpOnly: true,
-    sameSite: env.COOKIE_SAME_SITE,
-    secure: env.NODE_ENV === "production" || env.COOKIE_SAME_SITE === "none",
+    ...cookieSecurityOptions(env.NODE_ENV, env.COOKIE_SAME_SITE),
     domain: env.COOKIE_DOMAIN,
     maxAge: authCookieMaxAge,
     path: "/",

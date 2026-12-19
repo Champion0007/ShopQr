@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import { env } from "../config/env.js";
+import { cookieSecurityOptions } from "./cookiePolicy.js";
 
 export const csrfCookieName = "shopqr_csrf";
 export const csrfHeaderName = "x-csrf-token";
@@ -9,8 +10,7 @@ export function issueCsrfToken(_req: Request, res: Response) {
   const token = randomBytes(32).toString("hex");
   res.cookie(csrfCookieName, token, {
     httpOnly: false,
-    sameSite: "lax",
-    secure: env.NODE_ENV === "production",
+    ...cookieSecurityOptions(env.NODE_ENV, env.COOKIE_SAME_SITE),
     maxAge: 24 * 60 * 60 * 1000,
     path: "/",
   });

@@ -32,6 +32,7 @@ import {
 import { S3StorageAdapter } from "../src/services/storage.js";
 import { isValidDocumentStorageKey } from "../src/services/storage.js";
 import { configureTrustedProxyHops } from "../src/middleware/proxyConfig.js";
+import { cookieSecurityOptions } from "../src/middleware/cookiePolicy.js";
 import {
   AggregateMemoryStorage,
   AggregateUploadSizeError,
@@ -44,6 +45,32 @@ let mongo: MongoMemoryServer;
 let app: import("express").Express;
 
 describe("proxy and upload resource guards", () => {
+  it("uses matching Secure and SameSite policy for session and CSRF cookies", () => {
+    expect(cookieSecurityOptions("test", "lax")).toEqual({ sameSite: "lax", secure: false });
+    expect(cookieSecurityOptions("production", "lax")).toEqual({ sameSite: "lax", secure: true });
+    expect(cookieSecurityOptions("production", "none")).toEqual({ sameSite: "none", secure: true });
+    expect(cookieSecurityOptions("development", "none")).toEqual({ sameSite: "none", secure: true });
+  });
+
+  it("keeps credentialed CORS restricted to the configured frontend origin", async () => {
+    const allowed = await request(app)
+      .options("/api/auth/csrf")
+      .set("Origin", "http://localhost:3000")
+      .set("Access-Control-Request-Method", "GET")
+      .expect(204);
+    expect(allowed.headers["access-control-allow-origin"]).toBe("http://localhost:3000");
+    expect(allowed.headers["access-control-allow-credentials"]).toBe("true");
+
+    const rejected = await request(app)
+      .options("/api/auth/csrf")
+      .set("Origin", "https://evil.example")
+      .set("Access-Control-Request-Method", "GET")
+      .expect(204);
+    expect(rejected.headers["access-control-allow-origin"]).toBe("http://localhost:3000");
+    expect(rejected.headers["access-control-allow-origin"]).not.toBe("https://evil.example");
+    expect(rejected.headers["access-control-allow-origin"]).not.toBe("*");
+  });
+
   it("accepts only generated document-key shapes for cleanup", () => {
     expect(isValidDocumentStorageKey("documents/507f1f77bcf86cd799439011/00000000-0000-4000-8000-000000000001.pdf")).toBe(true);
     expect(isValidDocumentStorageKey("documents/507f1f77bcf86cd799439011/../../outside.pdf")).toBe(false);
@@ -262,9 +289,19 @@ describe("shopkeeper onboarding", () => {
       .send(credentials)
       .expect(201);
     expect(registration.body.data.user.email).toBe("asha@example.com");
+    const sessionCookie = (registration.headers["set-cookie"] as string[])
+      .find((cookie) => cookie.startsWith("shopqr_token="));
+    expect(sessionCookie).toContain("SameSite=Lax");
+    expect(sessionCookie).toContain("HttpOnly");
+    expect(sessionCookie).not.toContain("Secure");
     await agent.get("/api/auth/me").expect(200);
     const csrf = await agent.get("/api/auth/csrf").expect(200);
     csrfToken = csrf.body.data.csrfToken;
+    const csrfCookie = (csrf.headers["set-cookie"] as string[])
+      .find((cookie) => cookie.startsWith("shopqr_csrf="));
+    expect(csrfCookie).toContain("SameSite=Lax");
+    expect(csrfCookie).not.toContain("HttpOnly");
+    expect(csrfCookie).not.toContain("Secure");
     const shopInput = {
       shopName: "Asha Print Hub",
       ownerName: "Asha Sharma",
@@ -1138,23 +1175,25 @@ describe("shopkeeper onboarding", () => {
       .expect(201);
 
     const statusPath = `/api/shops/me/orders/${nextOrder.body.data.order.orderNumber}/status`;
-    await shopkeeper
+    const missingToken = await shopkeeper
       .patch(statusPath)
       .send({ status: "ACCEPTED" })
       .set("Origin", "http://localhost:3000")
       .expect(403);
+    expect(missingToken.body.message).toBe("CSRF validation failed");
     await shopkeeper
       .patch(statusPath)
       .send({ status: "ACCEPTED" })
       .set("Origin", "http://localhost:3000")
       .set("X-CSRF-Token", "wrong-token")
       .expect(403);
-    await shopkeeper
+    const untrustedOrigin = await shopkeeper
       .patch(statusPath)
       .send({ status: "ACCEPTED" })
       .set("Origin", "https://evil.example")
       .set("X-CSRF-Token", csrf.body.data.csrfToken)
       .expect(403);
+    expect(untrustedOrigin.body.message).toBe("Trusted origin required");
     await shopkeeper
       .patch(statusPath)
       .send({ status: "ACCEPTED" })

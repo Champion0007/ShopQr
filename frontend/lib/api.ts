@@ -1,4 +1,4 @@
-const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5000/api";
+export const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5000/api";
 export class ApiError extends Error {}
 let csrfToken: string | undefined;
 async function getCsrfToken(forceRefresh = false) {
