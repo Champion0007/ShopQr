@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { z } from "zod";
 
-const schema = z.object({
+export const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
     .default("development"),
@@ -29,4 +29,4 @@ const schema = z.object({
   S3_ACCESS_KEY_ID: z.string().min(1).optional(),
   S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
 });
-export const env = schema.parse(process.env);
+export const env = envSchema.parse(process.env);

@@ -79,3 +79,7 @@ browser-cookies*
 
 # TypeScript build cache
 *.tsbuildinfo
+
+# Temporary debug scripts
+debug-csrf.mjs
+debug-final-price.mjs

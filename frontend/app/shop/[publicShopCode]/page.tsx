@@ -13,6 +13,7 @@ import {
   Store,
   X,
 } from "lucide-react";
+import Image from "next/image";
 import { useParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../../../lib/api";
@@ -269,7 +270,7 @@ export default function PublicShopPage() {
         <section className="mt-8 rounded-3xl bg-indigo-700 p-6 text-white shadow-lg sm:p-8">
           <div className="flex items-start gap-4">
             {shop.logo ? (
-              <img src={shop.logo} alt="" className="h-16 w-16 rounded-2xl bg-white object-cover" />
+              <Image src={shop.logo} alt="" width={64} height={64} unoptimized className="h-16 w-16 rounded-2xl bg-white object-cover" />
             ) : (
               <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-white/15">
                 <Printer size={28} aria-hidden="true" />

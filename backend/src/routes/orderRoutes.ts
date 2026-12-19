@@ -25,12 +25,12 @@ const orderSchema = z.object({
     .regex(/^[0-9+() -]{7,20}$/)
     .optional(),
   printMode: z.enum(["OFFLINE", "ONLINE"]).optional(),
-  idempotencyKey: z.string().uuid().optional(),
+  idempotencyKey: z.guid().optional(),
   printOptions: z.object({
     colour: z.boolean(),
     paperSize: z.enum(["A4", "A3"]),
     doubleSided: z.boolean(),
-    copies: z.coerce.number().int().min(1).max(Number(process.env.MAX_COPIES_PER_ORDER ?? 99)).finite(),
+    copies: z.coerce.number().int().min(1).max(Number(process.env.MAX_COPIES_PER_ORDER ?? 99)),
   }),
 });
 
@@ -91,7 +91,7 @@ router.get("/orders/:orderNumber", async (req, res, next) => {
 
 router.post("/orders/:orderNumber/confirmation", async (req, res, next) => {
   try {
-    const { confirmationToken } = z.object({ confirmationToken: z.string().uuid() }).parse(req.body);
+    const { confirmationToken } = z.object({ confirmationToken: z.guid() }).parse(req.body);
     const order = await Order.findOne({
       orderNumber: req.params.orderNumber,
       confirmationTokenHash: createHash("sha256").update(confirmationToken).digest("hex"),

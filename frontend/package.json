@@ -5,7 +5,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint --cache-location ../.next/eslintcache"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.1",
@@ -13,20 +13,25 @@
     "caniuse-lite": "^1.0.30001810",
     "is-extglob": "^2.1.1",
     "lucide-react": "^0.468.0",
-    "next": "^15.1.2",
+    "next": "^15.5.23",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-hook-form": "^7.54.2",
-    "zod": "^3.24.1"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
     "@types/react": "^19.0.2",
     "@types/react-dom": "^19.0.2",
     "autoprefixer": "^10.4.20",
-    "eslint-config-next": "16.3.2",
+    "eslint-config-next": "^15.5.23",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.2"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "8.5.26"
+    }
   }
 }
