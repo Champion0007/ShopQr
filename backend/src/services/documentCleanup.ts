@@ -61,7 +61,7 @@ export async function cleanupExpiredDocuments(storage: StorageAdapter = storageS
         $set: { cleanupLeaseUntil: new Date(Date.now() + leaseMs), cleanupLeaseToken: leaseToken, cleanupLastAttemptAt: now },
         $inc: { cleanupAttempts: 1 },
       },
-      { new: true },
+      { returnDocument: "after" },
     ).select("_id storageKey storageProvider cleanupAttempts").lean();
     if (!claimed) continue;
     if ((claimed.cleanupAttempts ?? 1) > 1) result.retries += 1;

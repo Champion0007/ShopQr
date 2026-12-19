@@ -4,8 +4,17 @@ import { env } from "../config/env.js";
 import { Document } from "../models/Document.js";
 import { storageService } from "./storage.js";
 
-const allowedTypes = new Set(["application/pdf", "image/jpeg", "image/png"]);
+type AllowedMimeType = "application/pdf" | "image/jpeg" | "image/png";
+const allowedTypes = new Set<AllowedMimeType>([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+]);
 export const maxDocumentSize = 10 * 1024 * 1024;
+
+function isAllowedMimeType(mimeType: string): mimeType is AllowedMimeType {
+  return allowedTypes.has(mimeType as AllowedMimeType);
+}
 
 function hasValidSignature(buffer: Buffer, mimeType: string) {
   if (mimeType === "application/pdf") return buffer.subarray(0, 5).toString() === "%PDF-";
@@ -34,7 +43,7 @@ export async function saveDocument(shopId: string, file: { buffer?: Buffer; orig
   if (!file || !Buffer.isBuffer(file.buffer) || typeof file.originalname !== "string" || typeof file.mimetype !== "string") {
     throw new Error("Only valid PDF, JPG, JPEG, and PNG files are accepted");
   }
-  if (!allowedTypes.has(file.mimetype) || !hasValidSignature(file.buffer, file.mimetype)) {
+  if (!isAllowedMimeType(file.mimetype) || !hasValidSignature(file.buffer, file.mimetype)) {
     throw new Error("Only valid PDF, JPG, JPEG, and PNG files are accepted");
   }
   if (typeof file.size !== "number" || file.size < 1 || file.size > maxDocumentSize) throw new Error("Document must be smaller than 10 MB");
