@@ -1,5 +1,6 @@
 import { Schema, model, type InferSchemaType } from "mongoose";
 import { env } from "../config/env.js";
+import { isValidDocumentStorageKey } from "../services/storage.js";
 
 const documentSchema = new Schema(
   {
@@ -29,6 +30,8 @@ const documentSchema = new Schema(
     accessTokenHash: { type: String, required: true, unique: true },
     expiresAt: { type: Date, required: true },
     cleanupAttempts: { type: Number, default: 0, min: 0 },
+    cleanupLastErrorCode: { type: String, maxlength: 48 },
+    cleanupLastErrorAt: { type: Date },
     cleanupLastAttemptAt: { type: Date },
     cleanupLeaseUntil: { type: Date },
     cleanupLeaseToken: { type: String },
@@ -86,17 +89,43 @@ export async function ensureDocumentStorageIndexes() {
     $or: [{ storageKey: { $exists: false } }, { storageKey: null }],
     storageName: { $exists: true, $ne: null },
   })
-    .select("_id storageName")
+    .select("_id shopId storageName")
     .lean();
 
   for (const document of legacyStorageNameDocs) {
-    await Document.updateOne(
-      { _id: document._id },
-      {
-        $set: { storageKey: document.storageName },
-        $unset: { storageName: "" },
-      },
-    ).catch(() => undefined);
+    if (!isValidDocumentStorageKey(document.storageName) ||
+        !document.storageName.startsWith(`documents/${String(document.shopId)}/`)) {
+      console.error(JSON.stringify({
+        event: "document_storage_legacy_key_requires_manual_repair",
+        severity: "error",
+        documentId: String(document._id),
+        code: "INVALID_STORAGE_KEY",
+        action: "Verify the legacy storage mapping before manually repairing this record",
+      }));
+      continue;
+    }
+    try {
+      await Document.updateOne(
+        { _id: document._id },
+        {
+          $set: { storageKey: document.storageName },
+          $unset: { storageName: "" },
+        },
+      );
+    } catch (error) {
+      const rawCode = typeof error === "object" && error !== null && "code" in error
+        ? error.code
+        : error instanceof Error ? error.name : "LEGACY_STORAGE_MIGRATION_FAILED";
+      const code = typeof rawCode === "string" && /^[A-Za-z0-9_-]{1,48}$/.test(rawCode)
+        ? rawCode
+        : "LEGACY_STORAGE_MIGRATION_FAILED";
+      console.error(JSON.stringify({
+        event: "document_storage_legacy_migration_failed",
+        severity: "error",
+        documentId: String(document._id),
+        code,
+      }));
+    }
   }
 
   await Document.updateMany(

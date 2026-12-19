@@ -82,7 +82,22 @@ export async function saveDocument(shopId: string, file: { buffer?: Buffer; orig
       accessToken,
     };
   } catch (error) {
-    await storageService.delete(storageKey).catch(() => undefined);
+    try {
+      await storageService.delete(storageKey);
+    } catch (cleanupError) {
+      const rawCode = typeof cleanupError === "object" && cleanupError !== null && "code" in cleanupError
+        ? cleanupError.code
+        : cleanupError instanceof Error ? cleanupError.name : "STORAGE_DELETE_FAILED";
+      const code = typeof rawCode === "string" && /^[A-Za-z0-9_-]{1,48}$/.test(rawCode)
+        ? rawCode
+        : "STORAGE_DELETE_FAILED";
+      console.error(JSON.stringify({
+        event: "document_upload_orphan_cleanup_failed",
+        severity: "error",
+        code,
+        action: "Find and remove the untracked object after verifying its upload attempt",
+      }));
+    }
     throw error;
   }
 }

@@ -37,6 +37,18 @@ function normalizeKey(key: string) {
   return cleanedKey;
 }
 
+function validateSignedUrlTtl(value: number) {
+  if (!Number.isInteger(value) || value < 1 || value > 604800) {
+    throw new Error("Signed download URL lifetime must be between 1 and 604800 seconds");
+  }
+  return value;
+}
+
+export function isValidDocumentStorageKey(key: unknown): key is string {
+  return typeof key === "string" &&
+    /^documents\/[a-f\d]{24}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:pdf|png|jpg)$/i.test(key);
+}
+
 function isNotFoundError(error: unknown) {
   if (typeof error !== "object" || error === null) return false;
   const candidate = error as { name?: string; $metadata?: { httpStatusCode?: number } };
@@ -89,7 +101,7 @@ class LocalStorageAdapter implements StorageAdapter {
     key: string,
     options: { expiresInSeconds?: number } = {},
   ) {
-    const expiresInSeconds = options.expiresInSeconds ?? 60;
+    const expiresInSeconds = validateSignedUrlTtl(options.expiresInSeconds ?? 60);
     return `local-private://document:${encodeURIComponent(normalizeKey(key))}?expiresIn=${expiresInSeconds}`;
   }
 }
@@ -207,7 +219,7 @@ export class S3StorageAdapter implements StorageAdapter {
     key: string,
     options: { expiresInSeconds?: number } = {},
   ) {
-    const expiresInSeconds = options.expiresInSeconds ?? 60;
+    const expiresInSeconds = validateSignedUrlTtl(options.expiresInSeconds ?? 60);
     return getSignedUrl(
       this.client,
       new GetObjectCommand({

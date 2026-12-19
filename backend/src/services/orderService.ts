@@ -112,8 +112,8 @@ export async function createOrder(
 
   const documentRefs = Array.isArray(input.documents)
     ? input.documents
-    : Array.isArray(input.documentIds)
-      ? input.documentIds.map((id) => ({ id, accessToken: input.accessToken ?? "" }))
+    : Array.isArray(input.documentIds) && input.accessToken
+      ? input.documentIds.map((id) => ({ id, accessToken: input.accessToken! }))
       : input.documentId && input.accessToken
         ? [{ id: input.documentId, accessToken: input.accessToken }]
         : [];
@@ -121,8 +121,8 @@ export async function createOrder(
   if (documentRefs.length === 0) {
     throw new Error("At least one document is required");
   }
-  if (documentRefs.length > Number(process.env.MAX_FILES_PER_ORDER ?? 10)) {
-    throw new Error(`You can upload up to ${Number(process.env.MAX_FILES_PER_ORDER ?? 10)} documents in one order`);
+  if (documentRefs.length > env.MAX_FILES_PER_ORDER) {
+    throw new Error(`You can upload up to ${env.MAX_FILES_PER_ORDER} documents in one order`);
   }
 
   const printMode = input.printMode ?? "OFFLINE";
@@ -162,7 +162,7 @@ export async function createOrder(
         _id: id,
         shopId: shop._id,
         expiresAt: { $gt: new Date() },
-        ...(accessToken ? { accessTokenHash: tokenHash(accessToken) } : {}),
+        accessTokenHash: tokenHash(accessToken),
       })
         .select("_id pageCount")
         .lean();

@@ -12,7 +12,9 @@ import orderRoutes from "./routes/orderRoutes.js";
 import shopOrderRoutes from "./routes/shopOrderRoutes.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { issueCsrfToken } from "./middleware/csrf.js";
+import { configureTrustedProxyHops } from "./middleware/proxyConfig.js";
 export const app = express();
+configureTrustedProxyHops(app, env.TRUST_PROXY_HOPS);
 app.use(helmet());
 app.use(cors({ origin: env.FRONTEND_URL, credentials: true }));
 app.use(

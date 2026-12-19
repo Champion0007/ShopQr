@@ -5,18 +5,19 @@ import { createHash } from "node:crypto";
 import { Order } from "../models/Order.js";
 import { Shop } from "../models/Shop.js";
 import { ok } from "../utils/http.js";
+import { env } from "../config/env.js";
 
 const router = Router();
 const orderSchema = z.object({
   documentId: z.string().min(1).optional(),
-  documentIds: z.array(z.string().min(1)).max(Number(process.env.MAX_FILES_PER_ORDER ?? 10)).optional(),
+  documentIds: z.array(z.string().min(1)).max(env.MAX_FILES_PER_ORDER).optional(),
   accessToken: z.string().min(1).optional(),
   documents: z.array(
     z.object({
       id: z.string().min(1),
       accessToken: z.string().min(1),
     }),
-  ).max(Number(process.env.MAX_FILES_PER_ORDER ?? 10)).optional(),
+  ).max(env.MAX_FILES_PER_ORDER).optional(),
   customerSessionId: z.string().min(16).max(100),
   customerName: z.string().trim().min(2).max(100).optional(),
   customerPhone: z
@@ -32,6 +33,14 @@ const orderSchema = z.object({
     doubleSided: z.boolean(),
     copies: z.coerce.number().int().min(1).max(Number(process.env.MAX_COPIES_PER_ORDER ?? 99)),
   }),
+}).superRefine((order, context) => {
+  if ((order.documentId || order.documentIds?.length) && !order.accessToken) {
+    context.addIssue({
+      code: "custom",
+      path: ["accessToken"],
+      message: "A document access token is required",
+    });
+  }
 });
 
 router.post("/shops/:publicShopCode/orders", async (req, res, next) => {

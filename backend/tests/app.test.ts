@@ -1,7 +1,10 @@
 import request from "supertest";
+import express from "express";
+import rateLimit from "express-rate-limit";
+import { Readable } from "node:stream";
 import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PDFDocument } from "pdf-lib";
 import { Shop } from "../src/models/Shop.js";
 import { Order, ensureOrderIndexes } from "../src/models/Order.js";
@@ -20,20 +23,150 @@ import {
 import {
   DeleteObjectCommand,
   DeleteObjectsCommand,
+  GetObjectCommand,
   HeadObjectCommand,
   ListObjectVersionsCommand,
+  PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { S3StorageAdapter } from "../src/services/storage.js";
+import { isValidDocumentStorageKey } from "../src/services/storage.js";
+import { configureTrustedProxyHops } from "../src/middleware/proxyConfig.js";
+import {
+  AggregateMemoryStorage,
+  AggregateUploadSizeError,
+  createUploadConcurrencyGate,
+  createUploadRequestSizeGuard,
+  PerFileUploadSizeError,
+} from "../src/middleware/uploadProtection.js";
 
 let mongo: MongoMemoryServer;
 let app: import("express").Express;
+
+describe("proxy and upload resource guards", () => {
+  it("accepts only generated document-key shapes for cleanup", () => {
+    expect(isValidDocumentStorageKey("documents/507f1f77bcf86cd799439011/00000000-0000-4000-8000-000000000001.pdf")).toBe(true);
+    expect(isValidDocumentStorageKey("documents/507f1f77bcf86cd799439011/../../outside.pdf")).toBe(false);
+    expect(isValidDocumentStorageKey("legacy/file.pdf")).toBe(false);
+  });
+
+  it("uses the trusted Render client IP chain for rate-limit keys", async () => {
+    const proxyApp = express();
+    configureTrustedProxyHops(proxyApp, 2);
+    proxyApp.use(rateLimit({ windowMs: 60_000, limit: 1, standardHeaders: false, legacyHeaders: false }));
+    proxyApp.get("/client-ip", (req, res) => res.json({ ip: req.ip }));
+
+    const firstClientChain = "198.51.100.99, 203.0.113.10, 192.0.2.1";
+    const secondClientChain = "198.51.100.99, 203.0.113.11, 192.0.2.1";
+    const first = await request(proxyApp)
+      .get("/client-ip")
+      .set("X-Forwarded-For", firstClientChain)
+      .expect(200);
+    expect(first.body.ip).toBe("203.0.113.10");
+    await request(proxyApp)
+      .get("/client-ip")
+      .set("X-Forwarded-For", secondClientChain)
+      .expect(200);
+    await request(proxyApp)
+      .get("/client-ip")
+      .set("X-Forwarded-For", firstClientChain)
+      .expect(429);
+  });
+
+  it("caps concurrent upload requests and releases capacity when responses finish", async () => {
+    const gatedApp = express();
+    let markStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    gatedApp.post("/upload", createUploadConcurrencyGate(1), (_req, res) => {
+      markStarted();
+      setTimeout(() => res.sendStatus(204), 50);
+    });
+
+    const firstRequest = request(gatedApp).post("/upload").send({ ok: true }).expect(204);
+    const firstResponse = firstRequest.then((response) => response);
+    await started;
+    await request(gatedApp).post("/upload").send({ ok: true }).expect(503);
+    await firstResponse;
+    await request(gatedApp).post("/upload").send({ ok: true }).expect(204);
+  });
+
+  it("enforces per-request and per-file byte budgets while streaming", async () => {
+    const guard = createUploadRequestSizeGuard(100);
+    let nextCalled = false;
+    let statusCode = 0;
+    let responseBody: unknown;
+    const req = { get: () => "101" } as unknown as import("express").Request;
+    const res = {
+      status(code: number) { statusCode = code; return this; },
+      json(body: unknown) { responseBody = body; return this; },
+    } as unknown as import("express").Response;
+    guard(req, res, () => { nextCalled = true; });
+    expect(nextCalled).toBe(false);
+    expect(statusCode).toBe(413);
+    expect(responseBody).toMatchObject({ success: false });
+
+    const storage = new AggregateMemoryStorage(10, 8);
+    const fakeRequest = {} as import("express").Request;
+    const handle = (bytes: number) => new Promise<unknown>((resolve) => {
+      storage._handleFile(fakeRequest, {
+        stream: Readable.from([Buffer.alloc(bytes)]),
+      } as Express.Multer.File, (error, _info) => resolve(error));
+    });
+    await expect(handle(9)).resolves.toBeInstanceOf(PerFileUploadSizeError);
+    const aggregateStorage = new AggregateMemoryStorage(10, 8);
+    const first = await new Promise<unknown>((resolve) => {
+      aggregateStorage._handleFile(fakeRequest, {
+        stream: Readable.from([Buffer.alloc(6)]),
+      } as Express.Multer.File, (error) => resolve(error));
+    });
+    expect(first).toBeUndefined();
+    await expect(new Promise<unknown>((resolve) => {
+      aggregateStorage._handleFile(fakeRequest, {
+        stream: Readable.from([Buffer.alloc(5)]),
+      } as Express.Multer.File, (error) => resolve(error));
+    })).resolves.toBeInstanceOf(AggregateUploadSizeError);
+  });
+
+  it("keeps S3 objects private and signs bounded GET URLs", async () => {
+    const commands: unknown[] = [];
+    const client = new S3Client({
+      region: "us-east-1",
+      credentials: { accessKeyId: "test-access-key", secretAccessKey: "test-secret-key" },
+    });
+    const recordingClient = {
+      send: async (command: unknown) => { commands.push(command); return {}; },
+    } as unknown as S3Client;
+    const uploadAdapter = new S3StorageAdapter(recordingClient, "private-test-bucket");
+    const signingAdapter = new S3StorageAdapter(client, "private-test-bucket");
+    await uploadAdapter.upload({
+      key: "documents/507f1f77bcf86cd799439011/00000000-0000-4000-8000-000000000001.pdf",
+      buffer: Buffer.from("private test"),
+      contentType: "application/pdf",
+    });
+    expect(commands[0]).toBeInstanceOf(PutObjectCommand);
+    expect((commands[0] as PutObjectCommand).input.ACL).toBe("private");
+
+    const signed = await signingAdapter.getSignedDownloadUrl(
+      "documents/507f1f77bcf86cd799439011/00000000-0000-4000-8000-000000000001.pdf",
+      { expiresInSeconds: 60 },
+    );
+    expect(signed).toContain("X-Amz-Expires=60");
+    expect(signed).toContain("X-Amz-SignedHeaders=host");
+    await expect(signingAdapter.getSignedDownloadUrl("key", { expiresInSeconds: 604801 })).rejects.toThrow(/lifetime/);
+    client.destroy();
+  });
+});
+
 async function createPdfBuffer(pageCount: number) {
   const pdf = await PDFDocument.create();
   for (let index = 0; index < pageCount; index += 1) {
     pdf.addPage();
   }
   return Buffer.from(await pdf.save());
+}
+
+function documentStorageKey(shopId: unknown, suffix: string) {
+  return `documents/${String(shopId)}/00000000-0000-4000-8000-${suffix}.pdf`;
 }
 
 beforeAll(async () => {
@@ -89,12 +222,37 @@ describe("shopkeeper onboarding", () => {
       UPLOAD_DIR: "private-uploads",
       STORAGE_PROVIDER: "local",
       DOCUMENT_RETENTION_HOURS: 24,
-      DOCUMENT_CLEANUP_INTERVAL_HOURS: 6,
+      DOCUMENT_CLEANUP_INTERVAL_HOURS: 1,
       DOCUMENT_DOWNLOAD_URL_TTL_SECONDS: 60,
       MAX_FILES_PER_ORDER: 10,
+      MAX_UPLOAD_REQUEST_BYTES: 25 * 1024 * 1024,
+      MAX_CONCURRENT_UPLOADS: 2,
+      TRUST_PROXY_HOPS: 0,
       MAX_COPIES_PER_ORDER: 99,
       DISPLAY_TOKEN_COOLDOWN_MINUTES: 30,
     });
+  });
+  it("requires explicit private object storage and Render proxy settings in production", () => {
+    const required = {
+      NODE_ENV: "production",
+      MONGODB_URI: "mongodb://localhost/shopqr-test",
+      JWT_SECRET: "test-secret-that-is-long-enough-for-validation",
+      FRONTEND_URL: "https://shop.example.test",
+      NEXT_PUBLIC_APP_URL: "https://shop.example.test",
+    };
+    expect(() => envSchema.parse(required)).toThrow(/STORAGE_PROVIDER/);
+    expect(() => envSchema.parse({
+      ...required,
+      STORAGE_PROVIDER: "s3",
+      S3_BUCKET: "private-documents",
+      S3_REGION: "us-east-1",
+      TRUST_PROXY_HOPS: "2",
+    })).not.toThrow();
+    expect(() => envSchema.parse({
+      ...required,
+      STORAGE_PROVIDER: "local",
+      TRUST_PROXY_HOPS: "2",
+    })).toThrow(/STORAGE_PROVIDER/);
   });
   it("registers, authenticates, creates a shop and generates a private session QR", async () => {
     const agent = request.agent(app);
@@ -409,6 +567,62 @@ describe("shopkeeper onboarding", () => {
       .expect(201);
     expect(maximumCopiesOrder.body.data.order.printOptions.copies).toBe(99);
   });
+  it("rejects oversized, excessive, and unexpected multipart uploads", async () => {
+    const path = `/api/public/shops/${publicShopCode}/documents`;
+    let tooManyFiles = request(app).post(path);
+    for (let index = 0; index < 11; index += 1) {
+      tooManyFiles = tooManyFiles.attach("document", Buffer.from("x"), {
+        filename: `file-${index}.pdf`,
+        contentType: "application/pdf",
+      });
+    }
+    await tooManyFiles.expect(400);
+
+    await request(app)
+      .post(path)
+      .attach("unexpected", Buffer.from("x"), {
+        filename: "unexpected.pdf",
+        contentType: "application/pdf",
+      })
+      .expect(400);
+  }, 60000);
+
+  it("requires access tokens for the legacy document order fields", async () => {
+    const createdShop = await Shop.findOne({ publicShopCode }).select("_id").lean();
+    expect(createdShop).not.toBeNull();
+    const uploaded = await request(app)
+      .post(`/api/public/shops/${publicShopCode}/documents`)
+      .attach("document", await createPdfBuffer(1), {
+        filename: "mandatory-token.pdf",
+        contentType: "application/pdf",
+      })
+      .expect(201);
+    const { id, accessToken } = uploaded.body.data.document;
+    const base = {
+      customerSessionId: `customer-session-${crypto.randomUUID()}`,
+      printOptions: { colour: false, paperSize: "A4", doubleSided: false, copies: 1 },
+    };
+
+    await request(app)
+      .post(`/api/public/shops/${publicShopCode}/orders`)
+      .send({ ...base, documentId: id })
+      .expect(400);
+    await request(app)
+      .post(`/api/public/shops/${publicShopCode}/orders`)
+      .send({ ...base, documentIds: [id] })
+      .expect(400);
+    await request(app)
+      .post(`/api/public/shops/${publicShopCode}/orders`)
+      .send({ ...base, documentIds: [id], accessToken: "incorrect-token" })
+      .expect(400);
+
+    const validLegacyOrder = await request(app)
+      .post(`/api/public/shops/${publicShopCode}/orders`)
+      .send({ ...base, documentIds: [id], accessToken })
+      .expect(201);
+    expect(validLegacyOrder.body.data.order.orderNumber).toMatch(/^A\d{7}$/);
+  });
+
   it("allocates unique per-shop tokens, separates offline tracking, and preserves legacy tracking", async () => {
     const tokenAgent = request.agent(app);
     const tokenCredentials = {
@@ -1098,7 +1312,7 @@ describe("shopkeeper onboarding", () => {
       .lean())!._id;
     const doc = await Document.create({
       shopId,
-      storageKey: "documents/test/abc123",
+      storageKey: documentStorageKey(shopId, "000000000001"),
       originalName: "retention-test.pdf",
       mimeType: "application/pdf",
       size: 123,
@@ -1117,7 +1331,7 @@ describe("shopkeeper onboarding", () => {
     const shopId = (await Shop.findOne({ publicShopCode })
       .select("_id")
       .lean())!._id;
-    const storageKey = `documents/${shopId}/cleanup-real-file.pdf`;
+    const storageKey = documentStorageKey(shopId, "000000000002");
     await storageService.upload({
       key: storageKey,
       buffer: Buffer.from("private-test-document"),
@@ -1136,6 +1350,37 @@ describe("shopkeeper onboarding", () => {
     expect(result.deletedObjects).toBeGreaterThanOrEqual(1);
     expect(await storageService.exists(storageKey)).toBe(false);
     await expect(Document.findById(doc._id)).resolves.toBeNull();
+  });
+  it("drains expired-document cleanup across multiple synthetic batches", async () => {
+    const shopId = (await Shop.findOne({ publicShopCode }).select("_id").lean())!._id;
+    const expiredAt = new Date(Date.now() - 60_000);
+    await Document.insertMany(Array.from({ length: 101 }, () => ({
+      shopId,
+      storageKey: `documents/${String(shopId)}/${crypto.randomUUID()}.pdf`,
+      originalName: "batch-test.pdf",
+      mimeType: "application/pdf",
+      size: 123,
+      accessTokenHash: crypto.randomUUID(),
+      expiresAt: expiredAt,
+    })));
+    const removeObject = vi.fn(async () => true);
+    const adapter: StorageAdapter = {
+      upload: async () => {},
+      readBuffer: async () => Buffer.alloc(0),
+      exists: async () => true,
+      getSignedDownloadUrl: async () => "",
+      delete: removeObject,
+    };
+
+    const result = await cleanupExpiredDocuments(adapter);
+    expect(result).toMatchObject({
+      discoveredDocuments: 101,
+      deletedDocuments: 101,
+      deletedObjects: 101,
+      failedDocuments: 0,
+      batches: 2,
+    });
+    expect(removeObject).toHaveBeenCalledTimes(101);
   });
   it("verifies S3 deletion and surfaces provider errors", async () => {
     const commands: unknown[] = [];
@@ -1205,7 +1450,7 @@ describe("shopkeeper onboarding", () => {
       .lean())!._id;
     const doc = await Document.create({
       shopId,
-      storageKey: "documents/test/ttl-migration",
+      storageKey: documentStorageKey(shopId, "000000000003"),
       originalName: "ttl-migration.pdf",
       mimeType: "application/pdf",
       size: 123,
@@ -1231,7 +1476,7 @@ describe("shopkeeper onboarding", () => {
       .lean())!._id;
     const failedDoc = await Document.create({
       shopId,
-      storageKey: "documents/test/retry-failure",
+      storageKey: documentStorageKey(shopId, "000000000004"),
       originalName: "retry.pdf",
       mimeType: "application/pdf",
       size: 123,
@@ -1240,7 +1485,7 @@ describe("shopkeeper onboarding", () => {
     });
     const laterDoc = await Document.create({
       shopId,
-      storageKey: "documents/test/retry-success",
+      storageKey: documentStorageKey(shopId, "000000000005"),
       originalName: "success.pdf",
       mimeType: "application/pdf",
       size: 123,
@@ -1253,7 +1498,7 @@ describe("shopkeeper onboarding", () => {
       exists: async () => true,
       getSignedDownloadUrl: async () => "",
       delete: async (key) => {
-        if (shouldFail && key.endsWith("retry-failure"))
+        if (shouldFail && key.endsWith("000000000004.pdf"))
           throw Object.assign(new Error("private storage path omitted"), {
             code: "EACCES",
           });
@@ -1274,6 +1519,47 @@ describe("shopkeeper onboarding", () => {
     const second = await cleanupExpiredDocuments(adapter(false));
     expect(second.deletedDocuments).toBe(1);
     await expect(Document.findById(failedDoc._id)).resolves.toBeNull();
+  });
+  it("retains malformed legacy storage records and raises an actionable cleanup alert", async () => {
+    const shopId = (await Shop.findOne({ publicShopCode }).select("_id").lean())!._id;
+    const doc = await Document.create({
+      shopId,
+      storageKey: "legacy/unsafe-name.pdf",
+      originalName: "legacy.pdf",
+      mimeType: "application/pdf",
+      size: 123,
+      accessTokenHash: "invalid-storage-key-regression",
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const deleteObject = vi.fn(async () => true);
+    const adapter: StorageAdapter = {
+      upload: async () => {},
+      readBuffer: async () => Buffer.alloc(0),
+      exists: async () => false,
+      getSignedDownloadUrl: async () => "",
+      delete: deleteObject,
+    };
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await cleanupExpiredDocuments(adapter);
+      expect(result.failedDocuments).toBe(1);
+      expect(result.errors).toContain("INVALID_STORAGE_KEY");
+      expect(deleteObject).not.toHaveBeenCalled();
+      const retained = await Document.findById(doc._id).lean();
+      expect(retained).not.toBeNull();
+      expect(retained?.cleanupLastErrorCode).toBe("INVALID_STORAGE_KEY");
+      const alert = JSON.parse(String(log.mock.calls.find((call) =>
+        String(call[0]).includes("document_cleanup_item_failed"))?.[0]));
+      expect(alert).toMatchObject({
+        event: "document_cleanup_item_failed",
+        code: "INVALID_STORAGE_KEY",
+        documentId: String(doc._id),
+      });
+      expect(alert).not.toHaveProperty("storageKey");
+    } finally {
+      log.mockRestore();
+      await Document.deleteOne({ _id: doc._id });
+    }
   });
   it("returns inactive shops so customers see the unavailable state", async () => {
     await Shop.updateOne({ publicShopCode }, { isActive: false });

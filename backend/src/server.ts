@@ -19,7 +19,14 @@ const runCleanup = () => {
     try {
       await cleanupExpiredDocuments();
     } catch (error) {
-      console.error("Expired document cleanup worker failed", error instanceof Error ? error.name : "CLEANUP_ERROR");
+      const rawCode = error instanceof Error ? error.name : "CLEANUP_ERROR";
+      const code = /^[A-Za-z0-9_-]{1,48}$/.test(rawCode) ? rawCode : "CLEANUP_ERROR";
+      console.error(JSON.stringify({
+        event: "document_cleanup_worker_failed",
+        severity: "error",
+        code,
+        action: "Check database/storage connectivity and retry the cleanup job",
+      }));
     } finally {
       cleanupRunning = false;
     }
