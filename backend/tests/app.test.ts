@@ -1643,4 +1643,29 @@ describe("shopkeeper onboarding", () => {
       .expect(429);
     expect(throttled.body.message).toContain("Too many login attempts");
   });
+  it("initializes document indexes when the database has no documents collection", async () => {
+    const freshConnection = await mongoose.createConnection(
+      mongo.getUri("shopqr_fresh_document_initialization"),
+      { autoCreate: false, autoIndex: false },
+    ).asPromise();
+    try {
+      const freshDocumentModel = freshConnection.model("Document", Document.schema);
+      const before = await freshConnection.db!
+        .listCollections({ name: freshDocumentModel.collection.collectionName })
+        .toArray();
+      expect(before).toHaveLength(0);
+
+      await expect(ensureDocumentStorageIndexes(freshDocumentModel)).resolves.toBeUndefined();
+
+      const after = await freshConnection.db!
+        .listCollections({ name: freshDocumentModel.collection.collectionName })
+        .toArray();
+      expect(after).toHaveLength(1);
+      const indexes = await freshDocumentModel.collection.indexes();
+      expect(indexes.some((index) => index.key.expiresAt === 1)).toBe(true);
+      expect(indexes.some((index) => index.key.storageKey === 1 && index.unique && index.sparse)).toBe(true);
+    } finally {
+      await freshConnection.close();
+    }
+  });
 });

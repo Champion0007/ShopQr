@@ -41,33 +41,38 @@ const documentSchema = new Schema(
 
 documentSchema.index({ expiresAt: 1 });
 
-export async function ensureDocumentStorageIndexes() {
-  const documentIndexes = await Document.collection.indexes();
+export async function ensureDocumentStorageIndexes(documentModel: typeof Document = Document) {
+  await documentModel.createCollection().catch((error: unknown) => {
+    if (typeof error !== "object" || error === null || !("code" in error) || error.code !== 48) {
+      throw error;
+    }
+  });
+  const documentIndexes = await documentModel.collection.indexes();
   for (const index of documentIndexes) {
     const expiryIndex = index.key?.expiresAt === 1 && index.expireAfterSeconds !== undefined;
     if (expiryIndex && index.name) {
-      await Document.collection.dropIndex(index.name);
+      await documentModel.collection.dropIndex(index.name);
     }
   }
-  const expiryIndexes = await Document.collection.indexes();
+  const expiryIndexes = await documentModel.collection.indexes();
   if (!expiryIndexes.some((index) => index.key?.expiresAt === 1)) {
-    await Document.collection.createIndex({ expiresAt: 1 }, { name: "expiresAt_1" });
+    await documentModel.collection.createIndex({ expiresAt: 1 }, { name: "expiresAt_1" });
   }
 
-  const indexInfo = await Document.collection.indexInformation();
+  const indexInfo = await documentModel.collection.indexInformation();
 
   if (indexInfo.storageName_1) {
-    await Document.collection.dropIndex("storageName_1").catch(() => undefined);
+    await documentModel.collection.dropIndex("storageName_1").catch(() => undefined);
   }
 
   const storageKeyIndex = indexInfo.storageKey_1;
   if (!storageKeyIndex) {
-    await Document.collection.createIndex(
+    await documentModel.collection.createIndex(
       { storageKey: 1 },
       { unique: true, sparse: true },
     );
   } else {
-    const existingIndexes = await Document.collection.indexes();
+    const existingIndexes = await documentModel.collection.indexes();
     const currentStorageKeyIndex = existingIndexes.find(
       (index) => index.name === "storageKey_1",
     );
@@ -75,17 +80,17 @@ export async function ensureDocumentStorageIndexes() {
       currentStorageKeyIndex &&
       (!currentStorageKeyIndex.unique || !currentStorageKeyIndex.sparse)
     ) {
-      await Document.collection
+      await documentModel.collection
         .dropIndex("storageKey_1")
         .catch(() => undefined);
-      await Document.collection.createIndex(
+      await documentModel.collection.createIndex(
         { storageKey: 1 },
         { unique: true, sparse: true },
       );
     }
   }
 
-  const legacyStorageNameDocs = await Document.find({
+  const legacyStorageNameDocs = await documentModel.find({
     $or: [{ storageKey: { $exists: false } }, { storageKey: null }],
     storageName: { $exists: true, $ne: null },
   })
@@ -105,7 +110,7 @@ export async function ensureDocumentStorageIndexes() {
       continue;
     }
     try {
-      await Document.updateOne(
+      await documentModel.updateOne(
         { _id: document._id },
         {
           $set: { storageKey: document.storageName },
@@ -128,12 +133,12 @@ export async function ensureDocumentStorageIndexes() {
     }
   }
 
-  await Document.updateMany(
+  await documentModel.updateMany(
     { storageName: null },
     { $unset: { storageName: "" } },
   ).catch(() => undefined);
 
-  await Document.updateMany(
+  await documentModel.updateMany(
     { storageProvider: { $exists: false } },
     { $set: { storageProvider: env.STORAGE_PROVIDER } },
   );
